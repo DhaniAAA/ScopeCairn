@@ -186,6 +186,13 @@ export function openDb(repoRoot: string): DatabaseSyncType {
     CREATE VIRTUAL TABLE IF NOT EXISTS verified_tasks_fts USING fts5(
       task_id UNINDEXED, description, files
     );
+    CREATE TABLE IF NOT EXISTS symbol_embeddings (
+      symbol_id INTEGER PRIMARY KEY REFERENCES symbols(id) ON DELETE CASCADE,
+      model TEXT NOT NULL,
+      vector_json TEXT NOT NULL,
+      text_hash TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
   `);
   db.prepare(
     `INSERT INTO meta(key, value) VALUES ('schema_version', ?)
@@ -229,13 +236,5 @@ export function openDb(repoRoot: string): DatabaseSyncType {
 
 export function hashContent(buf: Buffer): string {
   return crypto.createHash("sha256").update(buf).digest("hex");
-}
-
-export interface FileRow {
-  id: number;
-  path: string;
-  language: string;
-  hash: string;
-  size: number;
 }
 

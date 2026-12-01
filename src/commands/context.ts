@@ -1,7 +1,7 @@
 import { openDb } from "../db.js";
 import { logInvocation, recordInvocationSavings } from "../invocations.js";
 import { refreshIndex } from "../refresh.js";
-import { retrieve } from "../retrieval/retrieve.js";
+import { retrieveHybrid } from "../retrieval/retrieve.js";
 import { classify, type Classification } from "../retrieval/classify.js";
 import {
   buildContext,
@@ -15,8 +15,6 @@ import { loadProtectedPatterns } from "../scope/protected.js";
 import { persistScope } from "../scope/taskScope.js";
 import { changedFilesVsBase, changedFilesVsHead } from "../retrieval/gitChanged.js";
 import { skipRefresh } from "./opts.js";
-
-export type ContextFormat = "brief" | "table" | "tree" | "mermaid" | "markdown";
 
 export interface ContextOptions {
   escalate?: boolean;
@@ -426,7 +424,7 @@ export async function cmdContext(
     }
 
     const effectiveAnchors = [...(opts.anchor ?? []), ...diffFiles];
-    const result = retrieve(db, repoRoot, effectiveTask, {
+    const result = await retrieveHybrid(db, repoRoot, effectiveTask, {
       anchors: effectiveAnchors.length > 0 ? effectiveAnchors : undefined,
     });
     if (result.ranked.length === 0) {
@@ -511,8 +509,6 @@ export async function cmdContext(
       // --json: stdout harus tetap satu envelope utuh → catatan ke stderr.
       (opts.json ? console.error : console.log)(note);
     }
-
-    const decisions = loadDecisions(repoRoot);
 
     // Analogi riwayat: aktif default pada COMPLEX, dilewati bila --no-history
     // atau mode FAST. Gagal lembut (repo tanpa git) → seksi disembunyikan.
@@ -654,6 +650,12 @@ export async function cmdContext(
     if (effectiveMode !== "NORMAL") {
       out += `\n\n## Mode\n${effectiveMode}\n`;
     }
+    const decisions = loadDecisions(repoRoot, [
+      ...built.high,
+      ...built.medium,
+      ...built.scope.required,
+      ...built.scope.optional,
+    ]);
     if (decisions) {
       out += `\n\n## Keputusan Arsitektur (.scopecairn/decisions.md)\n${decisions}\n`;
     }

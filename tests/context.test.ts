@@ -14,6 +14,10 @@ import {
 import { execFileSync } from "node:child_process";
 import { scanRepository } from "../src/scanner.js";
 import { PRUNE_SECTIONS, cmdContext, packContextToTokenBudget } from "../src/commands/context.js";
+import { buildAutoGlossary } from "../src/retrieval/autoGlossary.js";
+import { applyRrfFusion, cosineSimilarity } from "../src/retrieval/embeddings.js";
+import { seedSearch, trigramSimilarity } from "../src/retrieval/symbolIndex.js";
+import { retrieve } from "../src/retrieval/retrieve.js";
 import { installPreCommitHook, uninstallPreCommitHook } from "../src/commands/init.js";
 import { DEFAULT_CONFIG } from "../src/retrieval/config.js";
 
@@ -469,6 +473,61 @@ test("cmdContext --from-diff mengambil perubahan git aktif sebagai seed otomatis
   } finally {
     console.log = origLog;
     console.error = origErr;
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("hybrid retrieval: auto-glossary dari commits/doc, trigram fuzzy fallback, dan RRF fusion", async () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "sc-hybrid-ret-"));
+  try {
+    fs.mkdirSync(path.join(repo, "src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(repo, "src", "billing.ts"),
+      `/** Mencegah pembayaran dobel saat retry webhook. */\nexport function idempotencyGuard(key: string): boolean {\n  return key.length > 0;\n}\n`,
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(repo, "src", "health.ts"),
+      `export function pingHealth(): string {\n  return "ok";\n}\n`,
+      "utf8"
+    );
+    await scanRepository(repo);
+
+    const { openDb } = await import("../src/db.js");
+    const db = openDb(repo);
+    try {
+      db.prepare(
+        `INSERT INTO commits(sha, ts, subject, body, author) VALUES ('deadbeef', 1700000000, 'fix: pembayaran dobel saat retry', '', 'dev')`
+      ).run();
+      db.prepare(
+        `INSERT INTO commit_files(sha, path, status, additions, deletions) VALUES ('deadbeef', 'src/billing.ts', 'M', 3, 1)`
+      ).run();
+
+      const auto = buildAutoGlossary(db);
+      const retryAliases = auto.get("retry") ?? [];
+      assert.ok(retryAliases.includes("idempotency") || retryAliases.includes("guard"));
+
+      // Prompt natural tanpa menyebut nama simbol "idempotencyGuard" harus menemukan billing.ts
+      const ret = retrieve(db, repo, "kenapa pembayaran dobel saat retry");
+      assert.ok(ret.ranked.some((r) => r.name === "idempotencyGuard"));
+
+      // Trigram fuzzy fallback untuk typo simbol (> edit-1)
+      assert.ok(trigramSimilarity("idempotecy", "idempotency") >= 0.35);
+      const fuzzyHits = seedSearch(db, ["idempotecy"]);
+      assert.ok(fuzzyHits.length >= 1, "typo idempotecy harus cocok lewat trigram fallback");
+
+      // Cosine similarity & RRF fusion
+      assert.equal(Math.round(cosineSimilarity([1, 0], [1, 0]) * 100), 100);
+      assert.equal(cosineSimilarity([1, 0], [0, 1]), 0);
+      const fused = applyRrfFusion([
+        [{ id: 1, score: 0.9 }, { id: 2, score: 0.5 }],
+        [{ id: 2, score: 0.95 }, { id: 1, score: 0.4 }],
+      ]);
+      assert.equal(fused.get(1), fused.get(2));
+    } finally {
+      db.close();
+    }
+  } finally {
     fs.rmSync(repo, { recursive: true, force: true });
   }
 });

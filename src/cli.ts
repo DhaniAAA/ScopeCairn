@@ -258,8 +258,16 @@ program
 program
   .command("decide [text]")
   .description("Catat keputusan arsitektur ke .scopecairn/decisions.md (tanpa argumen: tampilkan daftar)")
+  .option(
+    "-s, --scope <paths>",
+    "batasi keputusan ke path/folder tertentu (pisah koma atau ulangi)",
+    (v: string, prev: string[] = []) => [
+      ...prev,
+      ...v.split(",").map((s) => s.trim()).filter(Boolean),
+    ]
+  )
   .option("--json", "output results as JSON")
-  .action((text: string | undefined, opts: { json?: boolean }) => cmdDecide(repoRoot(), text, opts));
+  .action((text: string | undefined, opts: { scope?: string[]; json?: boolean }) => cmdDecide(repoRoot(), text, opts));
 
 program
   .command("reuse <query>")
@@ -337,10 +345,12 @@ sessionCmd
 
 program
   .command("benchmark", { hidden: true })
-  .description("Retrieval recall, irrelevant ratio, context reduction + weight tuning")
+  .description("Multi-suite evaluation: retrieval, longmem, history, impact, guard")
+  .option("--suite <name>", "all | retrieval | longmem | history | impact | guard", "all")
   .option("--tune", "grid search bobot FR-05")
   .option("--no-refresh", "skip incremental refresh (debugging/benchmark)")
-  .action((opts: { tune?: boolean; noRefresh?: boolean }) =>
+  .option("--json", "JSON output")
+  .action((opts: { suite?: string; tune?: boolean; noRefresh?: boolean; json?: boolean }) =>
     cmdBenchmark(repoRoot(), opts)
   );
 

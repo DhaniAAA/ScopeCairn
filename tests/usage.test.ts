@@ -10,6 +10,7 @@ import { collectUsage, renderUsage } from "../src/usage.js";
 import { cmdScan } from "../src/commands/scan.js";
 import { cmdRead } from "../src/commands/read.js";
 import { cmdContext } from "../src/commands/context.js";
+import { buildDashboardHtml } from "../src/commands/dashboard.js";
 import { openDb } from "../src/db.js";
 
 function memDb(): DatabaseSync {
@@ -154,6 +155,43 @@ test("cmdRead dan cmdContext mencatat full_bytes vs returned_bytes serta collect
     }
   } finally {
     console.log = origLog;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("buildDashboardHtml merender Unified Health Dashboard lengkap dengan metrik, churn hotspot, dead code, dan tautan GRAPH.html", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sc-dash-"));
+  try {
+    fs.mkdirSync(path.join(dir, "src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "src", "app.ts"),
+      `export function runApp(): number { return helper(); }\nfunction helper(): number { return 1; }\nfunction deadLocal(): number { return 2; }\n`,
+      "utf8"
+    );
+    await cmdScan(dir);
+    const db = openDb(dir);
+    try {
+      db.prepare(
+        `INSERT INTO commits(sha, ts, subject, body, author) VALUES ('abc1234', 1700000000, 'feat: app', '', 'dev')`
+      ).run();
+      db.prepare(
+        `INSERT INTO commit_files(sha, path, status, additions, deletions) VALUES ('abc1234', 'src/app.ts', 'M', 5, 1)`
+      ).run();
+
+      const html = buildDashboardHtml(db, dir);
+      assert.ok(html.includes("ScopeCairn Unified Health Dashboard"));
+      assert.ok(html.includes("Tokens Saved"));
+      assert.ok(html.includes("Closed-Loop Compliance"));
+      assert.ok(html.includes("Churn × PageRank Risk Hotspots"));
+      assert.ok(html.includes("src/app.ts"));
+      assert.ok(html.includes("Dead Code Summary (--confidence high)"));
+      assert.ok(html.includes("deadLocal"));
+      assert.ok(html.includes("Circular Dependencies"));
+      assert.ok(html.includes('href="GRAPH.html"'));
+    } finally {
+      db.close();
+    }
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

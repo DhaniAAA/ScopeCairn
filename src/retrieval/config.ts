@@ -26,6 +26,11 @@ export interface RetrievalConfig {
   mutationThreshold: number;
   secretsAllowlist: string[];
   secretsRules: CustomSecretRuleConfig[];
+  /** Opt-in local semantic embeddings: "none" (default, zero-network) | "ollama". */
+  embeddingProvider: "none" | "ollama";
+  embeddingModel: string;
+  embeddingUrl: string;
+  rrfK: number;
 }
 
 export const DEFAULT_CONFIG: RetrievalConfig = {
@@ -44,6 +49,10 @@ export const DEFAULT_CONFIG: RetrievalConfig = {
   mutationThreshold: 60,
   secretsAllowlist: [],
   secretsRules: [],
+  embeddingProvider: "none",
+  embeddingModel: "nomic-embed-text",
+  embeddingUrl: "http://localhost:11434",
+  rrfK: 60,
 };
 
 function stripQuotes(s: string): string {
@@ -189,6 +198,12 @@ export function loadConfig(repoRoot: string): RetrievalConfig {
         .map(parseSecretRuleEntry)
         .filter((r): r is CustomSecretRuleConfig => r !== null);
     }
+    if (kv.embedding_provider === "ollama" || kv.embedding_provider === "none") {
+      cfg.embeddingProvider = kv.embedding_provider;
+    }
+    if (kv.embedding_model) cfg.embeddingModel = kv.embedding_model;
+    if (kv.embedding_url) cfg.embeddingUrl = kv.embedding_url;
+    cfg.rrfK = Math.max(1, Math.min(200, Math.round(num("rrf_k", cfg.rrfK))));
   } catch {
     // corrupt config → defaults
   }

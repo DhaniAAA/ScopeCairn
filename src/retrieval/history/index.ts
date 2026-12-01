@@ -59,15 +59,3 @@ export function syncCommitFts(db: DatabaseSync, shas: string[]): number {
   }
   return n;
 }
-
-/** Bangun ulang seluruh FTS dari tabel (untuk re-sync setelah rebase). */
-export function rebuildCommitFts(db: DatabaseSync): number {
-  try {
-    const rows = db.prepare(`SELECT sha FROM commits`).all() as { sha: string }[];
-    db.prepare(`DELETE FROM commit_fts`).run();
-    return syncCommitFts(db, rows.map((r) => r.sha));
-  } catch (err) {
-    logError("history", err);
-    return 0;
-  }
-}

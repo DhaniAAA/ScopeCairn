@@ -98,6 +98,24 @@ const DOMAIN_SYNONYMS = new Map<string, string>([
   ["daftar", "signup"],
   ["logout", "signout"],
   ["signout", "logout"],
+  // Keamanan, pengawasan, keputusan & struktur kode
+  ["rahasia", "secret"],
+  ["secret", "rahasia"],
+  ["kebocoran", "secret"],
+  ["bocor", "secret"],
+  ["pantau", "watch"],
+  ["pemantauan", "watch"],
+  ["awasi", "watch"],
+  ["keputusan", "decision"],
+  ["decision", "keputusan"],
+  ["arsitektur", "architecture"],
+  ["architecture", "arsitektur"],
+  ["mati", "dead"],
+  ["yatim", "dead"],
+  ["sesi", "session"],
+  ["session", "sesi"],
+  ["duplikasi", "reuse"],
+  ["kemiripan", "reuse"],
 ]);
 
 export function tokenizeIdentifier(raw: string): string[] {

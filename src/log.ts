@@ -19,7 +19,3 @@ export function logError(scope: string, err: unknown, repoRoot?: string): void {
   const message = err instanceof Error ? err.message : String(err);
   append(repoRoot, scope, `${new Date().toISOString()} [${scope}] ${message}`);
 }
-
-export function logNote(scope: string, msg: string, repoRoot?: string): void {
-  append(repoRoot, scope, `${new Date().toISOString()} [${scope}] ${msg}`);
-}

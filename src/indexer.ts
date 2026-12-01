@@ -277,9 +277,10 @@ export function indexFileSymbols(
   db: DatabaseSync,
   fileId: number,
   relPath: string,
-  content: string
+  content: string,
+  preExtracted?: ReturnType<typeof extractFile>
 ): { extraction: ReturnType<typeof extractFile>; fileSym: number } {
-  const ext = extractFile(relPath, content);
+  const ext = preExtracted ?? extractFile(relPath, content);
   const fileSym = fileSymbolId(db, fileId, relPath);
 
   // Kandidat reuse dikunci (type, name), dipisah \u0000 karena nama simbol
@@ -699,18 +700,6 @@ export function indexMetaFile(
   db.prepare(`DELETE FROM symbols WHERE file_id = ?`).run(fileId);
   fileSymbolId(db, fileId, relPath);
   syncFileIndex(db, fileId, relPath);
-}
-
-// Back-compat single-file path (tests / one-offs). Order-dependent;
-// scanner uses the two-phase functions above.
-export function indexFile(
-  db: DatabaseSync,
-  fileId: number,
-  relPath: string,
-  content: string
-): IndexResult {
-  const { extraction, fileSym } = indexFileSymbols(db, fileId, relPath, content);
-  return indexFileRelations(db, fileId, relPath, extraction, fileSym);
 }
 
 // TESTS edges after full scan (needs complete file list).

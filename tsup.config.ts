@@ -8,7 +8,7 @@ const source = path.join(path.dirname(require.resolve("tree-sitter-wasms/package
 const grammars = ["typescript", "tsx", "javascript", "python", "java", "go", "rust", "php", "c_sharp", "cpp", "c", "ruby", "html", "vue", "kotlin", "dart", "bash"];
 
 export default defineConfig({
-  entry: ["src/cli.ts"],
+  entry: ["src/cli.ts", "src/extract/parseWorker.ts"],
   format: ["esm"],
   platform: "node",
   target: "node22",

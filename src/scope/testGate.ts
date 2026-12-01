@@ -1172,60 +1172,6 @@ export function saveSymbolCoverage(db: DatabaseSync, entries: SymbolCoverageEntr
   }
 }
 
-export function getSymbolCoverage(db: DatabaseSync, symbolId: number): SymbolCoverageEntry | null {
-  try {
-    const row = db
-      .prepare(
-        `SELECT symbol_id AS symbolId, file, name, start_line AS startLine, end_line AS endLine,
-                covered, hits, covered_lines AS coveredLines, total_lines AS totalLines
-         FROM symbol_coverage WHERE symbol_id = ?`
-      )
-      .get(symbolId) as
-      | {
-          symbolId: number;
-          file: string;
-          name: string;
-          startLine: number;
-          endLine: number;
-          covered: number;
-          hits: number;
-          coveredLines: number;
-          totalLines: number;
-        }
-      | undefined;
-    if (!row) return null;
-    return { ...row, covered: row.covered === 1 };
-  } catch {
-    return null;
-  }
-}
-
-export function getSymbolCoverages(db: DatabaseSync, file?: string): SymbolCoverageEntry[] {
-  try {
-    const sql = file
-      ? `SELECT symbol_id AS symbolId, file, name, start_line AS startLine, end_line AS endLine,
-                covered, hits, covered_lines AS coveredLines, total_lines AS totalLines
-         FROM symbol_coverage WHERE file = ? ORDER BY startLine, name`
-      : `SELECT symbol_id AS symbolId, file, name, start_line AS startLine, end_line AS endLine,
-                covered, hits, covered_lines AS coveredLines, total_lines AS totalLines
-         FROM symbol_coverage ORDER BY file, startLine, name`;
-    const rows = (file ? db.prepare(sql).all(file) : db.prepare(sql).all()) as Array<{
-      symbolId: number;
-      file: string;
-      name: string;
-      startLine: number;
-      endLine: number;
-      covered: number;
-      hits: number;
-      coveredLines: number;
-      totalLines: number;
-    }>;
-    return rows.map((r) => ({ ...r, covered: r.covered === 1 }));
-  } catch {
-    return [];
-  }
-}
-
 /**
  * Simpan coverage per-simbol dari laporan yang sudah ada (`parseCoverageReport`).
  * Hanya berjalan bila DB sudah ada — tidak membuat DB baru. Gagal diam-diam.

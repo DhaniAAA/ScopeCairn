@@ -3,6 +3,7 @@ import path from "node:path";
 import { detectLanguage, isSourceFile } from "./languages.js";
 import { grammarForPath } from "./extract/treeSitter.js";
 import { prepareTreeSitter } from "./treesitter.js";
+import { extractFilesParallel, PARALLEL_PARSE_THRESHOLD } from "./extract/parallel.js";
 import { hashContent, openDb, dataDir } from "./db.js";
 import { loadIgnoreRules, isIgnored } from "./ignore.js";
 import {
@@ -15,7 +16,8 @@ import {
 } from "./indexer.js";
 import { discoverWorkspaces } from "./workspace.js";
 import { cleanupIndex } from "./retrieval/symbolIndex.js";
-import { ensureDefaultFiles } from "./retrieval/config.js";
+import { ensureDefaultFiles, loadConfig } from "./retrieval/config.js";
+import { syncSymbolEmbeddings } from "./retrieval/embeddings.js";
 import { isIndexableMetaFile, loadProtectedPatterns } from "./scope/protected.js";
 import { runAdapters } from "./adapters/index.js";
 import { ensureHistoryIndex } from "./retrieval/history/extractor.js";
@@ -184,10 +186,15 @@ export async function scanRepository(
         });
       }
     }
-    await prepareTreeSitter(scanAbs
-      .filter((abs) => isSourceFile(abs))
-      .map((abs) => grammarForPath(abs))
-      .filter((name): name is string => name !== null));
+    const sourceScanCount = scanAbs.filter((abs) => isSourceFile(abs)).length;
+    if (sourceScanCount > 0 && sourceScanCount < PARALLEL_PARSE_THRESHOLD) {
+      await prepareTreeSitter(
+        scanAbs
+          .filter((abs) => isSourceFile(abs))
+          .map((abs) => grammarForPath(abs))
+          .filter((name): name is string => name !== null)
+      );
+    }
 
     let totalFilesSeen = 0;
     let inserted = 0;
@@ -320,10 +327,14 @@ export async function scanRepository(
       }
     }
 
-    // Phase 1: symbols for all changed files.
+    // Phase 1: symbols for all changed files (ekstraksi paralel worker_threads untuk repo besar).
+    const preExtracted =
+      pending.length >= PARALLEL_PARSE_THRESHOLD
+        ? await extractFilesParallel(pending)
+        : undefined;
     const phased = pending.map((p) => ({
       ...p,
-      ...indexFileSymbols(db, p.fileId, p.rel, p.content),
+      ...indexFileSymbols(db, p.fileId, p.rel, p.content, preExtracted?.get(p.rel)),
     }));
     // Phase 2: relations (seed EXPORTS dulu agar multi-hop barrel order-independent).
     const resolverCtx: ModuleResolverContext = {
@@ -431,6 +442,15 @@ export async function scanRepository(
     if (inTx) {
       db.exec("COMMIT");
       inTx = false;
+    }
+
+    const retConfig = loadConfig(repoRoot);
+    if (retConfig.embeddingProvider === "ollama") {
+      try {
+        await syncSymbolEmbeddings(db, retConfig);
+      } catch {
+        // opt-in Ollama offline — gagal lembut
+      }
     }
 
     // GRAPH.md: tulis ulang hanya bila graph berubah (file berubah atau

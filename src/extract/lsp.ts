@@ -55,15 +55,6 @@ export function detectLsp(): LspStatus {
   };
 }
 
-export function isLspAvailable(status: LspStatus): boolean {
-  return (
-    status.tsserver !== null ||
-    status.gopls !== null ||
-    status.pyright !== null ||
-    (status.rustAnalyzer ?? null) !== null
-  );
-}
-
 export function serverCommandForLanguage(
   language: string,
   status: LspStatus

@@ -55,7 +55,7 @@ export interface VSymEdge {
   rel: string;
 }
 
-function esc(s: string): string {
+export function esc(s: string): string {
   return s
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -2650,72 +2650,3 @@ if (useVis) {
 </body>
 </html>`;
 }
-
-function r1(v: number): string {
-  return (Math.round(v * 10) / 10).toString();
-}
-
-// Convex hull (Andrew monotone chain) per modul, digelembungkan radius node.
-function hulls(nodes: VNode[]): { d: string; color: string }[] {
-  const byMod = new Map<string, VNode[]>();
-  for (const n of nodes) {
-    const key = n.cluster >= 0 ? `c${n.cluster}` : n.module;
-    if (!byMod.has(key)) byMod.set(key, []);
-    byMod.get(key)!.push(n);
-  }
-  const out: { d: string; color: string }[] = [];
-  for (const [mod, ns] of byMod) {
-    if (ns.length < 3) continue;
-    const pts = ns
-      .map((n) => ({ x: n.x, y: n.y }))
-      .sort((a, b) => (a.x === b.x ? a.y - b.y : a.x - b.x));
-    const cross = (
-      o: { x: number; y: number },
-      a: { x: number; y: number },
-      b: { x: number; y: number }
-    ): number => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
-    const lower: { x: number; y: number }[] = [];
-    const upper: { x: number; y: number }[] = [];
-    for (const p of pts) {
-      while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) {
-        lower.pop();
-      }
-      lower.push(p);
-    }
-    for (let i = pts.length - 1; i >= 0; i--) {
-      const p = pts[i];
-      while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) {
-        upper.pop();
-      }
-      upper.push(p);
-    }
-    lower.pop();
-    upper.pop();
-    const hull = lower.concat(upper);
-    if (hull.length < 3) continue;
-    // Pad manual: geser tiap titik menjauhi centroid.
-    const cx = hull.reduce((a, p) => a + p.x, 0) / hull.length;
-    const cy = hull.reduce((a, p) => a + p.y, 0) / hull.length;
-    const d =
-      hull
-        .map((p, i) => {
-          const dx = p.x - cx;
-          const dy = p.y - cy;
-          const l = Math.max(1, Math.sqrt(dx * dx + dy * dy));
-          const x = p.x + (dx / l) * 26;
-          const y = p.y + (dy / l) * 26;
-          return `${i === 0 ? "M" : "L"}${r1(x)},${r1(y)}`;
-        })
-        .join(" ") + " Z";
-    out.push({ d, color: colorFor(mod) });
-  }
-  return out;
-}
-
-function shortName(file: string): string {
-  const parts = file.split("/");
-  if (parts.length <= 2) return file;
-  return parts[0] + "/…/" + parts[parts.length - 1];
-}
-
-export { shortName as _shortName, hulls as _hulls };

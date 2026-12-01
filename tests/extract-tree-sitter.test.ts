@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { prepareTreeSitter } from "../src/treesitter.js";
 import { extractFile } from "../src/extract/index.js";
+import { extractFilesParallel } from "../src/extract/parallel.js";
 
 await prepareTreeSitter(["typescript", "tsx", "javascript", "python", "java", "go", "rust", "php", "c_sharp", "cpp", "c", "ruby", "html", "vue"]);
 
@@ -128,5 +129,24 @@ export async function processPayment(
   assert.ok(sym, "simbol processPayment harus diekstrak");
   assert.ok(sym.signature.includes("userId: string"), "signature harus memuat parameter multi-baris");
   assert.ok(sym.signature.includes("Promise<boolean>"), "signature harus memuat return type");
+});
+
+test("extractFilesParallel mengekstrak file TypeScript & Python lewat worker_threads identik dengan jalur sekuensial", async () => {
+  const files = [
+    { rel: "src/a.ts", content: `export function alpha(x: number): number { return beta(x); }\nfunction beta(n: number) { return n + 1; }\n` },
+    { rel: "src/b.py", content: `def compute(v: int) -> int:\n    return v * 2\n` },
+    { rel: "src/c.ts", content: `export class Service { run() { return true; } }\n` },
+  ];
+  const parallel = await extractFilesParallel(files, { forceWorker: true, concurrency: 2 });
+  assert.equal(parallel.size, 3);
+  for (const f of files) {
+    const seq = extractFile(f.rel, f.content);
+    const par = parallel.get(f.rel);
+    assert.ok(par, `${f.rel} harus terekstrak`);
+    assert.deepEqual(
+      par.symbols.map((s) => `${s.type}:${s.name}`),
+      seq.symbols.map((s) => `${s.type}:${s.name}`)
+    );
+  }
 });
 

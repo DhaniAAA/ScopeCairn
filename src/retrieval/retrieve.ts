@@ -1,9 +1,11 @@
 import type { DatabaseSync } from "node:sqlite";
-import { tokenizeTask } from "./tokenize.js";
-import { seedSearch } from "./symbolIndex.js";
+import { tokenizeIdentifier, tokenizeTask } from "./tokenize.js";
+import { seedSearch, seedSearchDetailed } from "./symbolIndex.js";
 import { gitSignalsFor } from "./git.js";
 import { loadConfig, loadGlossary, type RetrievalConfig } from "./config.js";
 import { findVerifiedAnalogs, type VerifiedAnalog } from "./verified.js";
+import { buildAutoGlossary } from "./autoGlossary.js";
+import { applyRrfFusion, semanticSearchOllama } from "./embeddings.js";
 
 export interface RankedSymbol {
   id: number;
@@ -128,8 +130,8 @@ function proximityAsPpr(
 // Simbol non-seed yang hanya dekat di graph tak boleh naik berkat fan-in saja.
 const HUB_DAMPING = 0.3;
 export const HIGH_MIN_SCORE = 0.3;
-const HIGH_RELATIVE = 0.75;
-export const HIGH_MAX_FILES = 4;
+const HIGH_RELATIVE = 0.94;
+export const HIGH_MAX_FILES = 2;
 
 export function isTestPath(p: string): boolean {
   const norm = p.replace(/\\/g, "/");
@@ -173,6 +175,8 @@ export interface RetrieveOptions {
   weights?: Partial<Pick<RetrievalConfig, "wSeed" | "wProximity" | "wCentrality" | "wRecency" | "wCochange" | "wPpr" | "wPr">>;
   /** File/folder yang dipilih agent sebagai titik awal (seed skor penuh). */
   anchors?: string[];
+  /** Hasil pencarian semantik eksternal/lokal opsional untuk digabung lewat RRF. */
+  semanticHits?: Array<{ id: number; score: number }>;
 }
 
 /** Simbol di file/folder anchor. Path dinormalisasi ke bentuk index (`a/b.ts`). */
@@ -203,8 +207,49 @@ export function retrieve(
   if (opts?.weights) Object.assign(config, opts.weights);
 
   const baseTokens = tokenizeTask(task);
-  const tokens = expandGlossary(baseTokens, loadGlossary(repoRoot));
-  const seeds = seedSearch(db, tokens);
+  const manualGlossary = loadGlossary(repoRoot);
+  const tokens = expandGlossary(baseTokens, manualGlossary);
+  const { hits: seeds, unmatchedTokens } = seedSearchDetailed(db, tokens);
+
+  // Auto-glossary memperluas token yang belum punya kecocokan leksikal langsung
+  // (atau semua token saat total seed masih < 8), dengan bobot ×0.75 agar
+  // tidak mengalahkan kecocokan langsung nama simbol.
+  if (seeds.length < 8 || unmatchedTokens.length > 0) {
+    const autoGlossary = buildAutoGlossary(db);
+    const extraTokens: string[] = [];
+    const seenTok = new Set(tokens);
+    const expandSource = seeds.length < 8 ? baseTokens : unmatchedTokens;
+    for (const t of expandSource) {
+      for (const alias of autoGlossary.get(t) ?? []) {
+        if (!seenTok.has(alias)) {
+          seenTok.add(alias);
+          extraTokens.push(alias);
+        }
+      }
+    }
+    if (extraTokens.length > 0) {
+      const seedMap = new Map(seeds.map((s) => [s.symbolId, s]));
+      for (const hit of seedSearch(db, extraTokens, 40)) {
+        const boosted = hit.bm25 * 0.75;
+        const cur = seedMap.get(hit.symbolId);
+        if (!cur || cur.bm25 < boosted) {
+          seedMap.set(hit.symbolId, { symbolId: hit.symbolId, bm25: boosted });
+        }
+      }
+      seeds.splice(0, seeds.length, ...seedMap.values());
+    }
+  }
+  if (opts?.semanticHits?.length) {
+    const seedMap = new Map(seeds.map((s) => [s.symbolId, s]));
+    for (const sh of opts.semanticHits) {
+      const cur = seedMap.get(sh.id);
+      const semBm25 = Math.min(1, Math.max(0.2, sh.score));
+      if (!cur || cur.bm25 < semBm25) {
+        seedMap.set(sh.id, { symbolId: sh.id, bm25: semBm25 });
+      }
+    }
+    seeds.splice(0, seeds.length, ...seedMap.values());
+  }
   if (opts?.anchors?.length) {
     const lexical = new Map(seeds.map((s) => [s.symbolId, s]));
     for (const a of anchorSeeds(db, opts.anchors)) lexical.set(a.symbolId, a);
@@ -336,6 +381,49 @@ export function retrieve(
       }
     }
   }
+  const queryStemSet = new Set(
+    tokens
+      .map((t) => t.toLowerCase())
+      .filter((t) => t.length >= 2)
+  );
+  const pathBoostCache = new Map<string, number>();
+  const pathAlignmentFor = (filePath: string): number => {
+    const cached = pathBoostCache.get(filePath);
+    if (cached !== undefined) return cached;
+    const norm = filePath.replace(/\\/g, "/");
+    const parts = norm.split("/").filter(Boolean);
+    const rawBase = (parts.pop() ?? "").replace(/\.[^.]+$/, "");
+    const baseToks = tokenizeIdentifier(rawBase).filter(
+      (p) => p.length >= 2 && p !== "index"
+    );
+    const matchedBuckets = new Set<string>();
+    for (const bp of baseToks) {
+      if (queryStemSet.has(bp)) matchedBuckets.add(bp.slice(0, 4));
+    }
+    let boost = 0;
+    if (matchedBuckets.size >= 2) {
+      boost += 0.22;
+    } else if (matchedBuckets.size === 1) {
+      boost += 0.16;
+    } else if (
+      parts.some((dir) => dir.length >= 4 && queryStemSet.has(dir.toLowerCase()))
+    ) {
+      boost += 0.04;
+    }
+    pathBoostCache.set(filePath, boost);
+    return boost;
+  };
+
+  // Corroboration per file: file dengan >=2 simbol non-variabel yang cocok langsung
+  // (modul pemilik fitur) lebih diprioritaskan daripada caller/wrapper tunggal.
+  const fileDefSeedCount = new Map<string, number>();
+  for (const [id, s] of seedScore) {
+    if (s <= 0.15) continue;
+    const m = meta.get(id);
+    if (!m || m.type === "file" || m.type === "variable") continue;
+    fileDefSeedCount.set(m.file, (fileDefSeedCount.get(m.file) ?? 0) + 1);
+  }
+
   const ranked: RankedSymbol[] = [];
   let skippedFiles = 0;
   for (const [id, prox] of proximity) {
@@ -345,7 +433,18 @@ export function retrieve(
       skippedFiles++;
       continue; // file diringkas dari simbolnya — kecuali fallback di bawah
     }
-    const seed = seedScore.get(id) ?? 0;
+    let seed = seedScore.get(id) ?? 0;
+    // Variabel lokal/ekspor generik (`files`, `ph`, `cur`) tidak boleh mengalahkan
+    // fungsi/class definisional kecuali namanya sendiri disebut di task.
+    if (m.type === "variable" && seed > 0) {
+      const symToks = m.name
+        .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((w) => w.length >= 4);
+      const nameHit = symToks.some((w) => queryStemSet.has(w));
+      if (!nameHit) seed *= 0.6;
+    }
     const faninNorm = (fanin.get(id) ?? 0) / maxFan;
     // Tanpa node_metrics, pr_norm = faninNorm → centrality = faninNorm
     // (pertahankan perilaku lama). Bila ada PageRank, centrality digabung
@@ -360,15 +459,23 @@ export function retrieve(
     const pr = prNorm;
     const isTestTask = isExplicitTestTask(task);
     const isTest = isTestPath(m.file);
+    const pathBoost = seed > 0.05 ? pathAlignmentFor(m.file) * (m.type === "variable" ? 0.5 : 1) : 0;
+    const defHits = fileDefSeedCount.get(m.file) ?? 0;
+    const corroboration =
+      seed > 0.1 && m.type !== "variable" && defHits >= 2
+        ? 0.03 * Math.min(3, defHits - 1)
+        : 0;
     let score =
       config.wSeed * seed +
       config.wProximity * Math.min(1, prox) +
       config.wCentrality * centrality +
-      config.wRecency * recency +
+      config.wRecency * recency * Math.min(1, seed + 0.15) +
       config.wCochange * cochange +
       (config.wPpr ?? 0) * ppr +
       (config.wPr ?? 0) * pr +
-      (verifiedWeight > 0 ? verifiedWeight * 0.35 : 0);
+      (verifiedWeight > 0 ? verifiedWeight * 0.35 : 0) +
+      pathBoost +
+      corroboration;
     if (isTest && !isTestTask) {
       score *= 0.35;
     }
@@ -430,6 +537,10 @@ export function retrieve(
     let added = 0;
     for (const f of fileSeeds) {
       if (added >= 2 || f.seed < 0.5 || covered.has(f.m!.file)) continue;
+      const isLockfile = /(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb)$/i.test(
+        f.m!.file
+      );
+      if (isLockfile && !/\block\b/i.test(task)) continue;
       ranked.push({
         id: f.id,
         name: f.m!.name,
@@ -445,6 +556,19 @@ export function retrieve(
     }
     ranked.sort((a, b) => b.score - a.score);
   }
+  if (opts?.semanticHits?.length && ranked.length > 0) {
+    const bm25List = ranked.map((r) => ({ id: r.id, score: r.parts.seed }));
+    const pprList = ranked.map((r) => ({ id: r.id, score: r.parts.ppr ?? r.parts.proximity }));
+    const rrfScores = applyRrfFusion([bm25List, pprList, opts.semanticHits], config.rrfK);
+    for (const r of ranked) {
+      const rrf = rrfScores.get(r.id) ?? 0;
+      if (rrf > 0) {
+        r.score = 0.65 * r.score + 0.35 * rrf;
+        if (!r.reason.includes("rrf")) r.reason = `${r.reason}+rrf`;
+      }
+    }
+    ranked.sort((a, b) => b.score - a.score);
+  }
   return {
     tokens,
     seeds: seeds.map((s) => s.symbolId),
@@ -453,4 +577,22 @@ export function retrieve(
     gitAvailable: git.available,
     verifiedAnalogs: verifiedAnalogs.length > 0 ? verifiedAnalogs : undefined,
   };
+}
+
+/** Wrapper async untuk retrieval hybrid (BM25 + graph PPR + opt-in Ollama RRF). */
+export async function retrieveHybrid(
+  db: DatabaseSync,
+  repoRoot: string,
+  task: string,
+  opts?: RetrieveOptions
+): Promise<RetrievalResult> {
+  const config = loadConfig(repoRoot);
+  const semanticHits =
+    config.embeddingProvider === "ollama"
+      ? await semanticSearchOllama(db, config, task, 30)
+      : undefined;
+  return retrieve(db, repoRoot, task, {
+    ...opts,
+    semanticHits: semanticHits && semanticHits.length > 0 ? semanticHits : opts?.semanticHits,
+  });
 }

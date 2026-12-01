@@ -5,6 +5,7 @@ import { appendDecision, listDecisions } from "../decisions.js";
 // menulis manual di .scopecairn/decisions.md.
 export interface DecideOptions {
   json?: boolean;
+  scope?: string[];
 }
 
 export type DecideResult =
@@ -12,7 +13,11 @@ export type DecideResult =
   | { mode: "added"; entry: string }
   | { mode: "error"; message: string };
 
-export function runDecide(repoRoot: string, text?: string): DecideResult {
+export function runDecide(
+  repoRoot: string,
+  text?: string,
+  opts: { scope?: string[] } = {}
+): DecideResult {
   if (text === undefined) {
     return { mode: "list", entries: listDecisions(repoRoot) };
   }
@@ -20,7 +25,7 @@ export function runDecide(repoRoot: string, text?: string): DecideResult {
     return { mode: "error", message: "teks keputusan kosong" };
   }
   try {
-    appendDecision(repoRoot, text);
+    appendDecision(repoRoot, text, opts.scope);
   } catch (err) {
     return { mode: "error", message: err instanceof Error ? err.message : String(err) };
   }
@@ -33,7 +38,7 @@ export function cmdDecide(
   text: string | undefined,
   opts: DecideOptions = {}
 ): void {
-  const res = runDecide(repoRoot, text);
+  const res = runDecide(repoRoot, text, { scope: opts.scope });
 
   if (opts.json) {
     if (res.mode === "error") {

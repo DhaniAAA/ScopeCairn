@@ -2,8 +2,10 @@
 
 ## 0.19.0 (2026-12-01)
 
+- chore: release 0.19.0 (f2419b7)
 - feat: add hybrid retrieval, parallel parsing, health dashboard, and n=100 multi-suite benchmark (a9d9012)
 - chore: sync pending work (9c5ec74)
+
 
 ## 0.18.0 (2026-11-25)
 
